@@ -43,6 +43,12 @@ name: CLA Assistant Lite (reusable)
 # outside contributor claim `agent@agent-ix.dev` and skip the CLA. Requiring
 # the PR opener to already be allowlisted means only an already-trusted
 # identity can open a PR that benefits from the exemption.
+#
+# Commits made by Claude do resolve to a login, `claude`, and anyone who uses
+# Claude can produce them. So `claude` is NOT in ALLOWLISTED_LOGINS, which the
+# vendor action applies to every PR whoever opened it. The `internal` step
+# accepts those commits only when a CLAUDE_PR_OPENERS login opened the PR and
+# its branch is in this repo, not in a fork.
 
 on:
   workflow_call: {}
@@ -72,6 +78,9 @@ env:
   # every commit reachable from --all in the publication candidates is one
   # of these two identities.
   INTERNAL_UNRESOLVABLE_EMAILS: agent@agent-ix.dev,kreneskyp@gmail.com,peter@agent-ix.ai
+  # Logins whose own PRs may carry commits made by Claude (login `claude`).
+  # Never add `claude` to ALLOWLISTED_LOGINS: see the note at the top.
+  CLAUDE_PR_OPENERS: kreneskyp
 
 jobs:
   gate:
@@ -86,6 +95,7 @@ jobs:
         env:
           ALLOWLISTED_LOGINS: ${{ env.ALLOWLISTED_LOGINS }}
           INTERNAL_UNRESOLVABLE_EMAILS: ${{ env.INTERNAL_UNRESOLVABLE_EMAILS }}
+          CLAUDE_PR_OPENERS: ${{ env.CLAUDE_PR_OPENERS }}
         with:
           script: |
             const owner = context.repo.owner
@@ -97,6 +107,9 @@ jobs:
             const internalEmails = new Set(
               process.env.INTERNAL_UNRESOLVABLE_EMAILS.split(',').map(s => s.trim())
             )
+            const claudeOpeners = new Set(
+              process.env.CLAUDE_PR_OPENERS.split(',').map(s => s.trim())
+            )
 
             const pr = await github.rest.pulls.get({ owner, repo, pull_number })
             const openerLogin = pr.data.user?.login
@@ -107,12 +120,16 @@ jobs:
               return
             }
 
+            const acceptsClaude = claudeOpeners.has(openerLogin) &&
+              pr.data.head.repo?.full_name === `${owner}/${repo}`
+
             const commits = await github.paginate(github.rest.pulls.listCommits, {
               owner, repo, pull_number
             })
             const allInternal = commits.every(c => {
               const login = c.author?.login
               if (login && allowlisted.has(login)) return true
+              if (login === 'claude') return acceptsClaude
               if (!c.author) {
                 const email = c.commit?.author?.email
                 if (email && internalEmails.has(email)) return true
@@ -228,7 +245,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          echo "Every commit on this PR is from an allowlisted login or an unresolvable internal author (e.g. Agent IX <agent@agent-ix.dev>), and the PR was opened by an allowlisted login. Not an outside contribution; CLA not required."
+          echo "Every commit on this PR is from an allowlisted login, an unresolvable internal author (e.g. Agent IX <agent@agent-ix.dev>) or Claude on an accepted opener's own branch, and the PR was opened by an allowlisted login. Not an outside contribution; CLA not required."
 
   cla-check:
     needs: gate
